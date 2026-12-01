@@ -120,7 +120,7 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
       description: "Building tiles for all HCM City districts",
       format: "pbf",
       type: "overlay",
-      bounds: "106.48,10.32,107.01,11.16",
+      bounds: "106.35,10.32,107.01,11.17",
       center: `106.69,10.77,${zoom}`,
       minzoom: String(zoom),
       maxzoom: String(zoom),

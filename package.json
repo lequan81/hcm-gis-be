@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "bun run --watch src/main.ts",
     "build": "bun run build.ts",
-    "start": "NODE_ENV=production bun run dist/main.js"
+    "start": "bun run dist/main.js"
   },
   "dependencies": {
     "@mapbox/vector-tile": "^2.0.3",

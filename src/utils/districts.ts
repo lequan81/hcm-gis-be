@@ -32,7 +32,9 @@ export const DISTRICTS: Record<string, District> = {
   // ── Rural districts (Huyện) ──
   binh_chanh: { name: "Huyện Bình Chánh", bbox: [106.480, 10.620, 106.620, 10.750] },
   can_gio: { name: "Huyện Cần Giờ", bbox: [106.730, 10.320, 107.010, 10.560] },
-  cu_chi: { name: "Huyện Củ Chi", bbox: [106.480, 10.920, 106.680, 11.160] },
+  // Expanded westward: the previous 106.480 minimum clipped the western part of Củ Chi.
+  // This is a covering bbox, so it can include a small area outside the administrative boundary.
+  cu_chi: { name: "Huyện Củ Chi", bbox: [106.350, 10.910, 106.660, 11.170] },
   hoc_mon: { name: "Huyện Hóc Môn", bbox: [106.550, 10.850, 106.680, 10.950] },
   nha_be: { name: "Huyện Nhà Bè", bbox: [106.650, 10.600, 106.770, 10.720] },
 };
