@@ -12,6 +12,9 @@ export const env = {
   TILE_API_URL: e.TILE_API_URL || "https://bando.tphcm.gov.vn/service/gisp/tile/building",
   TILE_REFERER: e.TILE_REFERER || "https://bando.tphcm.gov.vn/",
   TILE_ORIGIN: e.TILE_ORIGIN || "https://bando.tphcm.gov.vn",
+  TILE_FALLBACK_API_URL: e.TILE_FALLBACK_API_URL || "https://gis.hcm.edu.vn/martin/osm_buildings_3d",
+  TILE_FALLBACK_REFERER: e.TILE_FALLBACK_REFERER || "https://gis.hcm.edu.vn/",
+  TILE_FALLBACK_ORIGIN: e.TILE_FALLBACK_ORIGIN || "https://gis.hcm.edu.vn",
 
   // Use import.meta.dir to resolve relative to this file's location (src/config.ts)
   OUTPUT_DIR: resolve(import.meta.dir, e.OUTPUT_DIR || "../../output"),
@@ -19,13 +22,16 @@ export const env = {
 
   ZOOM: parseInt(e.ZOOM || "16", 10),
   TILE_OVERLAP: parseInt(e.TILE_OVERLAP || "1", 10),
-  CONCURRENCY: parseInt(e.CONCURRENCY || "12", 10),
-  GLOBAL_TILE_CONCURRENCY: parseInt(e.GLOBAL_TILE_CONCURRENCY || "75", 10),
-  WORKER_POOL_SIZE: parseInt(e.WORKER_POOL_SIZE || "3", 10),
-  RETRY_DELAY_MS: parseInt(e.RETRY_DELAY_MS || "2000", 10),
+  CONCURRENCY: parseInt(e.CONCURRENCY || "1", 10),
+  GLOBAL_TILE_CONCURRENCY: parseInt(e.GLOBAL_TILE_CONCURRENCY || "1", 10),
+  WORKER_POOL_SIZE: parseInt(e.WORKER_POOL_SIZE || "1", 10),
+  RETRY_DELAY_MS: parseInt(e.RETRY_DELAY_MS || "5000", 10),
+  MAX_TILE_RETRIES: parseInt(e.MAX_TILE_RETRIES || "1", 10),
+  RETRY_MAX_DELAY_MS: parseInt(e.RETRY_MAX_DELAY_MS || "60000", 10),
+  TILE_REQUEST_TIMEOUT_MS: parseInt(e.TILE_REQUEST_TIMEOUT_MS || "30000", 10),
 
   // Performance tuning
-  TILE_SLEEP_MS: parseInt(e.TILE_SLEEP_MS || "10", 10),
+  TILE_SLEEP_MS: parseInt(e.TILE_SLEEP_MS || "1000", 10),
   TILE_BATCH_SIZE: parseInt(e.TILE_BATCH_SIZE || "200", 10),
 
   LAYER_NAME: e.LAYER_NAME || "region_building3d_index",

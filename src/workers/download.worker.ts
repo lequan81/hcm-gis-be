@@ -12,6 +12,7 @@ import { join } from "path";
 import { log } from "../utils/logger";
 import { MBTilesWriter } from "../utils/mbtiles";
 import { DISTRICTS, getTilesForDistrict } from "../utils/districts";
+import { fetchTileWithRetry } from "../utils/fetch-tile";
 import { getVNDateParts } from "../utils/date";
 import type { WorkerInput, TileResult, DownloadOutput } from "../types/worker";
 
@@ -77,7 +78,9 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
     process.env.LOG_FILE = payload.LOG_FILE;
   }
 
-  const { districtKey, zoom, overlap, geojson, outputDir, concurrency, apiUrl, referer, origin, retryDelay,
+  const { districtKey, zoom, overlap, geojson, outputDir, concurrency, apiUrl, referer, origin,
+    fallbackApiUrl, fallbackReferer, fallbackOrigin, retryDelay,
+    maxTileRetries = 1, retryMaxDelay = 60000, requestTimeout = 30000,
     sleepMs = 10, batchSize = 1000 } = payload;
 
   const d = DISTRICTS[districtKey];
@@ -91,7 +94,8 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
   const logDir = payload.LOG_DIR || "./logs";
   const jobLog = createJobLog(logDir, districtKey);
   jobLog(`Download started: ${districtKey} (${d.name})`);
-  jobLog(`Config: zoom=${zoom} overlap=${overlap} geojson=${geojson} concurrency=${concurrency} sleepMs=${sleepMs} batchSize=${batchSize}`);
+  jobLog(`Config: zoom=${zoom} overlap=${overlap} geojson=${geojson} concurrency=${concurrency} sleepMs=${sleepMs} batchSize=${batchSize} maxRetries=${maxTileRetries}`);
+  jobLog(`Tile sources: primary=${apiUrl}; fallback=${fallbackApiUrl || "disabled"}`);
   log("INFO", `Worker start: district=${districtKey}`);
 
   const headers: Record<string, string> = {
@@ -136,6 +140,9 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
         vector_layers: [{
           id: "region_building3d_index", description: `${d.name} buildings`,
           fields: { height: "Number", base_height: "Number", landmark: "String", madoituong: "String" }
+        }, {
+          id: "osm_buildings_3d", description: `${d.name} fallback OSM buildings`,
+          fields: { height: "Number", min_height: "Number", building: "String" }
         }],
       }),
     });
@@ -165,10 +172,22 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
   const batch: TileResult[] = [];
   const fetchStats = {
     networkErrors: 0,
-    status4xx: 0,
-    status5xx: 0,
-    statusOther: 0,
+    notFound: 0,
+    retries: 0,
+    statusCounts: {} as Record<string, number>,
     lastStatus: 0,
+    failedSamples: [] as string[],
+    primaryOk: 0,
+    primaryNoBuildingFeatures: 0,
+    fallbackTried: 0,
+    fallbackOk: 0,
+    fallbackNoBuildingFeatures: 0,
+    primaryDisabled: false,
+    fallbackDisabled: false,
+  };
+  const sourceHealth = {
+    primary: { disabled: false, transientFailures: 0 },
+    fallback: { disabled: false, transientFailures: 0 },
   };
   let sentWritingPhase = false;
   let writeQueue = Promise.resolve();
@@ -185,27 +204,90 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
     });
   }
 
-  async function fetchTile(z: number, x: number, y: number) {
-    const url = `${apiUrl}/${z}/${x}/${y}`;
-    try {
-      let res = await fetch(url, { headers });
-      if (res.status === 404) {
-        await Bun.sleep(retryDelay);
-        res = await fetch(url, { headers });
-        if (res.status === 404) return null;
-      }
-      if (!res.ok) {
-        fetchStats.lastStatus = res.status;
-        if (res.status >= 400 && res.status < 500) fetchStats.status4xx++;
-        else if (res.status >= 500 && res.status < 600) fetchStats.status5xx++;
-        else fetchStats.statusOther++;
-        return null;
-      }
-      return new Uint8Array(await res.arrayBuffer());
-    } catch {
-      fetchStats.networkErrors++;
-      return null;
+  async function fetchFromSource(
+    source: "primary" | "fallback",
+    sourceUrl: string,
+    sourceReferer: string,
+    sourceOrigin: string,
+    z: number,
+    x: number,
+    y: number,
+  ): Promise<{ data: Uint8Array; source: "primary" | "fallback"; hasBuildingFeatures: boolean } | null> {
+    const url = `${sourceUrl}/${z}/${x}/${y}`;
+    const sourceHeaders = { ...headers, Referer: sourceReferer, Origin: sourceOrigin };
+    const result = await fetchTileWithRetry(url, sourceHeaders, {
+      maxRetries: maxTileRetries,
+      baseDelayMs: retryDelay,
+      maxDelayMs: retryMaxDelay,
+      requestTimeoutMs: requestTimeout,
+    });
+    fetchStats.retries += result.retries;
+    fetchStats.networkErrors += result.networkFailures;
+    for (const status of result.httpErrors) {
+      const code = String(status);
+      fetchStats.statusCounts[code] = (fetchStats.statusCounts[code] || 0) + 1;
     }
+    if (result.data) {
+      sourceHealth[source].transientFailures = 0;
+      let hasBuildingFeatures = true;
+      if (geojson && VectorTileCtor && PbfCtor) {
+        try {
+          const decoded = new VectorTileCtor(new PbfCtor(result.data));
+          hasBuildingFeatures = Object.entries(decoded.layers).some(([name, layer]) =>
+            name.toLowerCase().includes("building") && layer.length > 0
+          );
+        } catch {
+          hasBuildingFeatures = false;
+        }
+      }
+      if (source === "primary") {
+        fetchStats.primaryOk++;
+        if (!hasBuildingFeatures) fetchStats.primaryNoBuildingFeatures++;
+      } else {
+        fetchStats.fallbackOk++;
+        if (!hasBuildingFeatures) fetchStats.fallbackNoBuildingFeatures++;
+      }
+      return { data: result.data, source, hasBuildingFeatures };
+    }
+
+    if (result.status === 404) {
+      fetchStats.notFound++;
+    } else if (result.status !== null) {
+      if (result.status !== 204) fetchStats.lastStatus = result.status;
+      const code = String(result.status);
+      if (fetchStats.failedSamples.length < 10) fetchStats.failedSamples.push(`${source} ${z}/${x}/${y}: HTTP ${code}`);
+    } else {
+      if (fetchStats.failedSamples.length < 10) fetchStats.failedSamples.push(`${source} ${z}/${x}/${y}: ${result.error || "network error"}`);
+    }
+
+    const transientFailure = result.status === null || result.status === 408 || result.status === 425 || result.status >= 500;
+    if (result.status === 403 || result.status === 429) {
+      sourceHealth[source].disabled = true;
+    } else if (transientFailure) {
+      sourceHealth[source].transientFailures++;
+      if (sourceHealth[source].transientFailures >= 3) sourceHealth[source].disabled = true;
+    }
+    if (sourceHealth[source].disabled) {
+      if (source === "primary") fetchStats.primaryDisabled = true;
+      else fetchStats.fallbackDisabled = true;
+      jobLog(`Source disabled for this job after repeated failures: ${source}, status=${result.status ?? "network"}`);
+    }
+    return null;
+  }
+
+  async function fetchTile(z: number, x: number, y: number) {
+    const primaryWasEnabled = !sourceHealth.primary.disabled;
+    const primary = primaryWasEnabled
+      ? await fetchFromSource("primary", apiUrl, referer, origin, z, x, y)
+      : null;
+    if (primary?.hasBuildingFeatures || !fallbackApiUrl) return primary;
+
+    // Keep the fallback request paced too; only try it when the primary did not return a tile.
+    if (sourceHealth.fallback.disabled) return primary;
+    if (primaryWasEnabled && sleepMs > 0) await Bun.sleep(sleepMs);
+    fetchStats.fallbackTried++;
+    const fallback = await fetchFromSource("fallback", fallbackApiUrl, fallbackReferer, fallbackOrigin, z, x, y);
+    return fallback?.hasBuildingFeatures ? fallback : primary ?? fallback;
   }
 
   async function worker() {
@@ -214,9 +296,10 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
       const i = idx++;
       if (i >= total) break;
       const [z, x, y] = tiles[i];
-      const data = await fetchTile(z, x, y);
+      const tileResult = await fetchTile(z, x, y);
       if (cancelled) break;
-      if (data) {
+      if (tileResult) {
+        const { data, source } = tileResult;
         if (geojson && VectorTileCtor && PbfCtor) {
           const [tileW, tileS, tileE, tileN] = tileToLonLat(z, x, y);
           const tile = new VectorTileCtor(new PbfCtor(data));
@@ -229,7 +312,11 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
               const c = computeCentroid(gj.geometry as GeoJsonGeometry);
               if (!c) continue;
               if (c[0] < tileW || c[0] >= tileE || c[1] < tileS || c[1] >= tileN) continue;
-              features.push({ type: "Feature", geometry: gj.geometry as GeoJsonGeometry, properties: gj.properties });
+              features.push({
+                type: "Feature",
+                geometry: gj.geometry as GeoJsonGeometry,
+                properties: { ...gj.properties, _tile_source: source },
+              });
             }
           }
         }
@@ -245,6 +332,8 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
   send("downloading");
+  jobLog(`Fetch status: ok=${ok}, primaryOk=${fetchStats.primaryOk}, primaryNoBuildings=${fetchStats.primaryNoBuildingFeatures}, fallbackTried=${fetchStats.fallbackTried}, fallbackOk=${fetchStats.fallbackOk}, fallbackNoBuildings=${fetchStats.fallbackNoBuildingFeatures}, primaryDisabled=${fetchStats.primaryDisabled}, fallbackDisabled=${fetchStats.fallbackDisabled}, notFound404=${fetchStats.notFound}, http=${JSON.stringify(fetchStats.statusCounts)}, retries=${fetchStats.retries}, networkErrors=${fetchStats.networkErrors}`);
+  if (fetchStats.failedSamples.length) jobLog(`Failed tile samples: ${fetchStats.failedSamples.join(" | ")}`);
 
   flushBatch();
   await writeQueue;
@@ -260,14 +349,11 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
   }
 
   if (ok === 0) {
-    const reason =
-      fetchStats.status4xx > 0
-        ? `Upstream denied tile requests (4xx, last=${fetchStats.lastStatus}).`
-        : fetchStats.status5xx > 0
-          ? `Upstream tile server error (5xx, last=${fetchStats.lastStatus}).`
-          : fetchStats.networkErrors > 0
-            ? "Network error reaching upstream tile server."
-            : "No tiles returned by upstream.";
+    const reason = fetchStats.lastStatus
+      ? `Upstream returned HTTP ${fetchStats.lastStatus} after retries.`
+      : fetchStats.networkErrors > 0
+        ? "Network error reaching upstream tile server after retries."
+        : "No tiles returned by upstream (404 tiles are treated as empty).";
     jobLog(`No tiles fetched. fail=${fail}. ${reason}`);
     try { writer.close(); } catch { }
     try { unlinkSync(mbtilesPath); } catch { }

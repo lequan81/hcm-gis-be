@@ -13,7 +13,13 @@ export interface WorkerInput {
   apiUrl: string;
   referer: string;
   origin: string;
+  fallbackApiUrl: string;
+  fallbackReferer: string;
+  fallbackOrigin: string;
   retryDelay: number;
+  maxTileRetries: number;
+  retryMaxDelay: number;
+  requestTimeout: number;
   sleepMs: number;
   batchSize: number;
 }
@@ -28,7 +34,13 @@ export interface WorkerAllInput {
   apiUrl: string;
   referer: string;
   origin: string;
+  fallbackApiUrl: string;
+  fallbackReferer: string;
+  fallbackOrigin: string;
   retryDelay: number;
+  maxTileRetries: number;
+  retryMaxDelay: number;
+  requestTimeout: number;
   sleepMs: number;
   batchSize: number;
 }
